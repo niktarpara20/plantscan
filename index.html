@@ -1,0 +1,1284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>FieldScan — Crop Diagnostic Instrument</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort.min.js"></script>
+<style>
+  :root{
+    --bg:#070C09; --bg-2:#0B140F;
+    --grid-line:rgba(63,255,120,0.07); --grid-line-strong:rgba(63,255,120,0.16);
+    --panel:#0E1A13; --panel-2:#132419;
+    --panel-border:rgba(63,255,120,0.22); --panel-border-strong:rgba(63,255,120,0.45);
+    --text:#EAFBEF; --text-dim:#7FA98C;
+    --accent:#39FF6A; --accent-soft:rgba(57,255,106,0.14); --cyan:#2FD6E0;
+    --good:#39FF6A; --mid:#FFC93C; --bad:#FF4D5E;
+    --warn:#FFC93C;
+    --radius:14px; --radius-sm:8px;
+  }
+  *{box-sizing:border-box;}
+  html,body{margin:0;padding:0;}
+  body{
+    background:
+      repeating-linear-gradient(0deg, rgba(0,0,0,0.15) 0px, rgba(0,0,0,0.15) 1px, transparent 1px, transparent 3px),
+      linear-gradient(var(--grid-line) 1px, transparent 1px) 0 0/100% 28px,
+      linear-gradient(90deg, var(--grid-line) 1px, transparent 1px) 0 0/28px 100%,
+      radial-gradient(ellipse at 20% -10%, rgba(57,255,106,0.10), transparent 45%),
+      var(--bg);
+    background-attachment:fixed; color:var(--text);
+    font-family:'Inter',sans-serif; min-height:100vh;
+    display:flex; justify-content:center;
+  }
+  #app{ width:100%; max-width:430px; min-height:100vh; position:relative; z-index:1; padding:18px 16px 36px; display:flex; flex-direction:column; }
+
+  .bg-decor{ position:fixed; pointer-events:none; z-index:0; color:var(--accent); }
+  .bg-decor svg{ width:100%; height:100%; display:block; }
+  .bg-decor-tr{ top:-36px; right:-56px; width:220px; height:220px; transform:rotate(14deg); opacity:0.10; }
+  .bg-decor-bl{ bottom:-46px; left:-64px; width:230px; height:230px; transform:rotate(-16deg) scaleX(-1); opacity:0.08; }
+  .bg-decor-mid{ top:40%; right:-90px; width:260px; height:260px; transform:rotate(-6deg); opacity:0.06; }
+
+  .head-wrap{ position:relative; padding-right:64px; }
+  .head-leaf{ position:absolute; top:-8px; right:-6px; width:60px; height:60px; color:var(--accent); opacity:0.14; pointer-events:none; }
+  .leaf-divider{ display:flex; align-items:center; gap:10px; margin:2px 0 18px; color:var(--panel-border-strong); }
+  .leaf-divider::before, .leaf-divider::after{ content:""; flex:1; height:1px; background:var(--grid-line-strong); }
+  .leaf-divider svg{ width:17px; height:17px; flex-shrink:0; color:var(--accent); opacity:0.8; }
+
+  .topbar{ display:flex; align-items:center; gap:11px; margin-bottom:16px; }
+  .mark{ width:38px;height:38px;border-radius:8px; background:var(--panel-2); border:1.5px solid var(--accent);
+    box-shadow:0 0 14px rgba(57,255,106,0.35), inset 0 0 8px rgba(57,255,106,0.15); position:relative; flex-shrink:0; }
+  .mark::before{ content:""; position:absolute; inset:9px; border:1.5px solid var(--accent); border-radius:2px; }
+  .mark::after{ content:""; position:absolute; top:50%; left:50%; width:4px;height:4px; background:var(--accent);
+    border-radius:50%; transform:translate(-50%,-50%); box-shadow:0 0 6px 2px rgba(57,255,106,0.8); }
+  .brand-name{ font-family:'Rajdhani',sans-serif; font-weight:700; font-size:23px; letter-spacing:0.02em; line-height:1; text-transform:uppercase; color:var(--text); }
+  .brand-tag{ font-family:'IBM Plex Mono',monospace; font-size:10px; color:var(--accent); letter-spacing:0.1em; text-transform:uppercase; margin-top:4px; opacity:0.85; }
+
+  /* ---- insecure-context camera warning ---- */
+  .cam-warning{
+    display:none; align-items:flex-start; gap:10px;
+    background:rgba(255,201,60,0.1); border:1.5px solid var(--warn); border-radius:var(--radius-sm);
+    padding:12px 14px; margin-bottom:18px; font-size:12.5px; line-height:1.5; color:var(--text);
+  }
+  .cam-warning.show{ display:flex; }
+  .cam-warning .icon{ font-size:16px; flex-shrink:0; }
+  .cam-warning code{ background:rgba(255,255,255,0.08); padding:1px 5px; border-radius:4px; font-family:'IBM Plex Mono',monospace; font-size:11.5px; }
+
+  .screen{ display:none; flex-direction:column; flex:1; animation:fadeIn .3s ease; }
+  .screen.active{ display:flex; }
+  @keyframes fadeIn{ from{opacity:0; transform:translateY(6px);} to{opacity:1; transform:translateY(0);} }
+
+  h1{ font-family:'Rajdhani',sans-serif; font-size:32px; line-height:1.05; font-weight:700; text-transform:uppercase; margin:2px 0 8px; color:var(--text); }
+  .sub{ color:var(--text-dim); font-size:14px; line-height:1.5; margin:0 0 22px; }
+  .eyebrow{ font-family:'IBM Plex Mono',monospace; font-size:10.5px; letter-spacing:0.14em; text-transform:uppercase; color:var(--accent); margin-bottom:6px; font-weight:600; }
+
+  .seg-options{ display:flex; flex-direction:column; gap:10px; margin-bottom:18px; }
+  .seg-opt{ display:flex; align-items:center; gap:14px; background:var(--panel); border:1.5px solid var(--panel-border); border-radius:var(--radius); padding:14px 15px; cursor:pointer; transition:border-color .15s ease, box-shadow .15s ease; }
+  .seg-opt:hover{ border-color:var(--panel-border-strong); }
+  .seg-opt.selected{ border-color:var(--accent); box-shadow:0 0 0 1px var(--accent), 0 0 16px rgba(57,255,106,0.25); background:var(--panel-2); }
+  .seg-swatch{ display:grid; gap:2px; width:34px; height:34px; flex-shrink:0; padding:3px; background:rgba(0,0,0,0.35); border-radius:6px; border:1px solid var(--panel-border); }
+  .seg-swatch span{ background:var(--text-dim); border-radius:1px; opacity:0.5; }
+  .seg-opt.selected .seg-swatch span{ background:var(--accent); opacity:1; box-shadow:0 0 4px rgba(57,255,106,0.6); }
+  .seg-info{ flex:1; }
+  .seg-name{ font-weight:600; font-size:15px; color:var(--text); }
+  .seg-meta{ font-family:'IBM Plex Mono',monospace; font-size:11px; color:var(--text-dim); margin-top:2px; letter-spacing:0.03em; }
+  .seg-check{ width:20px;height:20px;border-radius:50%; border:1.5px solid var(--panel-border-strong); position:relative; flex-shrink:0; }
+  .seg-opt.selected .seg-check{ border-color:var(--accent); background:var(--accent); box-shadow:0 0 8px rgba(57,255,106,0.6); }
+  .seg-opt.selected .seg-check::after{ content:"✓"; position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:#04140A; font-size:11px; font-weight:700; }
+
+  .control-card{ background:var(--panel); border:1.5px solid var(--panel-border); border-radius:var(--radius); padding:16px; margin-bottom:22px; display:flex; flex-direction:column; gap:14px; }
+  .control-row{ display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .control-row .row-label{ font-family:'IBM Plex Mono',monospace; font-size:11.5px; color:var(--text-dim); letter-spacing:0.05em; text-transform:uppercase; }
+  .control-row select{ font-family:'IBM Plex Mono',monospace; font-weight:600; font-size:13px; border:1.5px solid var(--panel-border-strong); border-radius:6px; padding:7px 10px; background:var(--panel-2); color:var(--accent); }
+  .toggle{ position:relative; width:42px; height:24px; flex-shrink:0; }
+  .toggle input{ opacity:0; width:0; height:0; }
+  .toggle .track{ position:absolute; inset:0; background:var(--panel-2); border:1px solid var(--panel-border-strong); border-radius:999px; cursor:pointer; transition:background .15s; }
+  .toggle .track::before{ content:""; position:absolute; width:16px; height:16px; left:3px; top:3px; background:var(--text-dim); border-radius:50%; transition:transform .15s, background .15s; }
+  .toggle input:checked + .track{ background:rgba(57,255,106,0.18); border-color:var(--accent); }
+  .toggle input:checked + .track::before{ transform:translateX(18px); background:var(--accent); box-shadow:0 0 8px rgba(57,255,106,0.7); }
+
+  .btn{ font-family:'Inter',sans-serif; font-weight:700; font-size:15px; border:none; border-radius:10px; padding:15px 20px; cursor:pointer; width:100%; transition:transform .12s ease, opacity .12s ease, box-shadow .15s ease; letter-spacing:0.01em; }
+  .btn:active{ transform:scale(0.98); }
+  .btn:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
+  .btn-primary{ background:var(--panel-2); color:var(--text); border:1.5px solid var(--panel-border-strong); }
+  .btn-primary:disabled{ opacity:.35; cursor:not-allowed; }
+  .btn-accent{ background:var(--accent); color:#04140A; box-shadow:0 0 18px rgba(57,255,106,0.45); text-transform:uppercase; letter-spacing:0.04em; }
+  .btn-ghost{ background:transparent; color:var(--text); border:1.5px solid var(--panel-border-strong); }
+  .btn-text{ background:none; border:none; color:var(--text-dim); font-family:'IBM Plex Mono',monospace; font-size:12.5px; font-weight:500; cursor:pointer; padding:8px; text-decoration:underline; text-underline-offset:3px; }
+  .btn-row{ display:flex; gap:10px; }
+  .mt-auto{ margin-top:auto; }
+
+  .progress-row{ display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; }
+  .progress-label{ font-family:'IBM Plex Mono',monospace; font-size:11.5px; color:var(--text-dim); letter-spacing:0.04em; }
+  .progress-bar{ height:6px; border-radius:4px; background:var(--panel-2); overflow:hidden; margin-bottom:22px; border:1px solid var(--panel-border); }
+  .progress-fill{ height:100%; background:var(--accent); box-shadow:0 0 8px rgba(57,255,106,0.6); transition:width .3s ease; }
+
+  .zone-grid{ display:grid; gap:8px; margin-bottom:22px; }
+  .zone-tile{ position:relative; aspect-ratio:1/1; border-radius:var(--radius-sm); background:var(--panel); border:1.5px dashed var(--panel-border-strong); display:flex; align-items:center; justify-content:center; cursor:pointer; overflow:hidden; }
+  .zone-tile.filled{ border-style:solid; border-color:var(--panel-border); }
+  .zone-tile img{ width:100%; height:100%; object-fit:cover; }
+  .zone-num{ position:absolute; top:5px; left:6px; font-family:'IBM Plex Mono',monospace; font-size:10px; font-weight:600; color:var(--accent); background:rgba(4,20,10,0.85); padding:2px 5px; border-radius:4px; }
+  .zone-tile.filled .zone-num{ color:var(--text); }
+  .zone-plus{ font-size:24px; color:var(--panel-border-strong); font-weight:300; }
+  .zone-check{ position:absolute; bottom:5px; right:5px; width:16px;height:16px; border-radius:50%; background:var(--accent); color:#04140A; font-size:10px; display:flex; align-items:center; justify-content:center; font-weight:700; box-shadow:0 0 6px rgba(57,255,106,0.7); }
+
+  .sheet-overlay{ position:fixed; inset:0; background:rgba(3,10,6,0.65); display:flex; align-items:flex-end; justify-content:center; opacity:0; pointer-events:none; transition:opacity .2s ease; z-index:40; }
+  .sheet-overlay.open{ opacity:1; pointer-events:auto; }
+  .sheet{ width:100%; max-width:430px; background:var(--bg-2); border-radius:18px 18px 0 0; padding:10px 18px 26px; transform:translateY(100%); transition:transform .25s ease; border-top:1.5px solid var(--panel-border-strong); box-shadow:0 -10px 40px rgba(0,0,0,0.5); }
+  .sheet-overlay.open .sheet{ transform:translateY(0); }
+  .sheet-handle{ width:36px; height:4px; background:var(--panel-border-strong); border-radius:3px; margin:6px auto 16px; }
+  .sheet-title{ font-family:'Rajdhani',sans-serif; font-weight:700; font-size:21px; text-transform:uppercase; margin-bottom:4px; color:var(--text); }
+  .sheet-sub{ color:var(--text-dim); font-size:13px; margin-bottom:18px; }
+  .sheet-options{ display:flex; flex-direction:column; gap:10px; margin-bottom:8px; }
+  .sheet-opt{ display:flex; align-items:center; gap:13px; background:var(--panel); border:1.5px solid var(--panel-border); border-radius:var(--radius-sm); padding:14px; cursor:pointer; text-align:left; font-family:'Inter',sans-serif; }
+  .sheet-opt:active{ transform:scale(0.98); }
+  .sheet-opt-icon{ width:38px;height:38px; border-radius:8px; background:var(--panel-2); display:flex; align-items:center; justify-content:center; flex-shrink:0; }
+  .sheet-opt-name{ font-weight:600; font-size:14.5px; color:var(--text); }
+  .sheet-opt-meta{ font-size:12px; color:var(--text-dim); margin-top:1px; }
+
+  .camera-overlay{ position:fixed; inset:0; background:#020604; display:flex; flex-direction:column; opacity:0; pointer-events:none; transition:opacity .2s ease; z-index:50; }
+  .camera-overlay.open{ opacity:1; pointer-events:auto; }
+  .cam-header{ display:flex; align-items:center; justify-content:space-between; padding:16px 18px; z-index:2; }
+  .cam-tag{ font-family:'IBM Plex Mono',monospace; color:var(--accent); font-size:11.5px; letter-spacing:0.1em; text-shadow:0 0 8px rgba(57,255,106,0.5); }
+  .cam-close{ width:32px;height:32px;border-radius:50%; background:rgba(57,255,106,0.1); border:1px solid var(--panel-border-strong); color:var(--text); font-size:16px; cursor:pointer; display:flex; align-items:center; justify-content:center; }
+  .cam-viewport{ position:relative; flex:1; overflow:hidden; background:#000; }
+  .cam-viewport video{ width:100%; height:100%; object-fit:cover; display:block; }
+  .cam-viewport.mirrored video{ transform:scaleX(-1); }
+  .cam-frame{ position:absolute; inset:22px; pointer-events:none; }
+  .cam-corner{ position:absolute; width:26px; height:26px; border:2.5px solid var(--accent); filter:drop-shadow(0 0 4px rgba(57,255,106,0.7)); }
+  .cam-corner.tl{ top:0; left:0; border-right:none; border-bottom:none; border-radius:6px 0 0 0; }
+  .cam-corner.tr{ top:0; right:0; border-left:none; border-bottom:none; border-radius:0 6px 0 0; }
+  .cam-corner.bl{ bottom:0; left:0; border-right:none; border-top:none; border-radius:0 0 0 6px; }
+  .cam-corner.br{ bottom:0; right:0; border-left:none; border-top:none; border-radius:0 0 6px 0; }
+  .cam-crosshair{ position:absolute; top:50%; left:50%; width:18px; height:18px; transform:translate(-50%,-50%); border:1px solid var(--cyan); border-radius:50%; box-shadow:0 0 6px rgba(47,214,224,0.6); }
+  .cam-state{ position:absolute; left:0; right:0; top:50%; transform:translateY(-50%); text-align:center; color:var(--text); font-family:'IBM Plex Mono',monospace; font-size:13px; padding:0 30px; line-height:1.6; display:none; }
+  .cam-state.show{ display:block; }
+  .cam-controls{ display:flex; align-items:center; justify-content:space-between; padding:22px 30px 10px; z-index:2; }
+  .cam-flip, .cam-upload-fallback{ width:46px;height:46px;border-radius:50%; background:rgba(57,255,106,0.1); border:1px solid var(--panel-border-strong); color:var(--text); font-size:18px; cursor:pointer; display:flex; align-items:center; justify-content:center; }
+  .cam-shutter{ width:70px;height:70px;border-radius:50%; background:var(--accent); border:4px solid rgba(57,255,106,0.3); cursor:pointer; padding:0; box-shadow:0 0 22px rgba(57,255,106,0.55); position:relative; }
+  .cam-shutter:active{ transform:scale(0.94); }
+  .cam-shutter:disabled{ opacity:.3; box-shadow:none; }
+  .cam-upload-link{ text-align:center; padding-bottom:8px; }
+  .cam-flash{ position:absolute; inset:0; background:#fff; opacity:0; pointer-events:none; z-index:3; }
+  .cam-flash.fire{ animation:flash .35s ease-out; }
+  @keyframes flash{ 0%{opacity:0.85;} 100%{opacity:0;} }
+
+  .processing-wrap{ flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  .proc-title{ font-family:'Rajdhani',sans-serif; font-size:23px; font-weight:700; text-transform:uppercase; margin-bottom:6px; text-align:center; color:var(--text); }
+  .filmstrip{ width:100%; max-width:280px; position:relative; border-radius:var(--radius); overflow:hidden; background:var(--panel); border:1.5px solid var(--panel-border); margin-bottom:24px; box-shadow:0 0 24px rgba(57,255,106,0.12); }
+  .filmstrip-grid{ display:grid; gap:2px; padding:2px; }
+  .filmstrip-grid img{ width:100%; height:100%; object-fit:cover; display:block; aspect-ratio:1/1; }
+  .filmstrip-grid .empty-cell{ aspect-ratio:1/1; background:var(--panel-2); }
+  .scan-line{ position:absolute; left:0; right:0; height:2px; background:var(--accent); box-shadow:0 0 12px 3px rgba(57,255,106,0.75); animation:sweep 1.5s ease-in-out infinite; }
+  @keyframes sweep{ 0%{ top:0%; } 50%{ top:98%; } 100%{ top:0%; } }
+  @media (prefers-reduced-motion: reduce){ .scan-line{ animation:none; top:50%; } }
+  .proc-status{ font-family:'IBM Plex Mono',monospace; font-size:12px; color:var(--accent); text-align:center; min-height:16px; letter-spacing:0.02em; }
+
+  .legend{ display:flex; gap:14px; margin-bottom:16px; flex-wrap:wrap; }
+  .legend-item{ display:flex; align-items:center; gap:6px; font-family:'IBM Plex Mono',monospace; font-size:11px; color:var(--text-dim); }
+  .legend-dot{ width:9px; height:9px; border-radius:50%; }
+
+  .field-map{ display:grid; gap:4px; margin-bottom:20px; border:1.5px solid var(--panel-border); padding:4px; border-radius:var(--radius); background:var(--panel); }
+  .field-tile{ position:relative; aspect-ratio:1/1; border-radius:6px; overflow:hidden; opacity:0; transform:scale(0.9); transition:opacity .3s ease, transform .3s ease; cursor:pointer; }
+  .field-tile.revealed{ opacity:1; transform:scale(1); }
+  .field-tile img{ width:100%; height:100%; object-fit:cover; display:block; }
+  .field-tile-overlay{ position:absolute; inset:0; opacity:.34; mix-blend-mode:screen; }
+  .field-tile-score{ position:absolute; bottom:4px; right:5px; font-family:'IBM Plex Mono',monospace; font-size:10.5px; font-weight:700; color:#fff; text-shadow:0 1px 4px rgba(0,0,0,0.85); }
+  .field-tile-sev{ position:absolute; bottom:4px; left:5px; font-family:'IBM Plex Mono',monospace; font-size:9.5px; font-weight:700; color:#fff; text-shadow:0 1px 4px rgba(0,0,0,0.85); }
+  .field-tile-empty{ width:100%; height:100%; background:var(--panel-2); border:1px dashed var(--panel-border-strong); }
+
+  .summary-card{ background:var(--panel); border:1.5px solid var(--panel-border); border-radius:var(--radius); padding:18px; margin-bottom:16px; display:flex; align-items:center; gap:16px; position:relative; overflow:hidden; }
+  .summary-card::after{ content:""; position:absolute; right:-14px; bottom:-14px; width:92px; height:92px;
+    background:url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M50 6 C22 20 12 54 30 84 C44 94 56 94 70 84 C88 54 78 20 50 6 Z" fill="none" stroke="%2339FF6A" stroke-width="3"/><path d="M50 12 L50 86" stroke="%2339FF6A" stroke-width="2"/></svg>') no-repeat center/contain;
+    opacity:0.10; pointer-events:none; }
+  .summary-index{ font-family:'Rajdhani',sans-serif; font-size:46px; font-weight:700; line-height:1; text-shadow:0 0 18px currentColor; }
+  .summary-label{ font-family:'IBM Plex Mono',monospace; font-size:10.5px; color:var(--text-dim); letter-spacing:0.07em; text-transform:uppercase; margin-top:4px; }
+  .summary-scanned{ font-family:'IBM Plex Mono',monospace; font-size:10px; color:var(--warn); letter-spacing:0.04em; margin-top:6px; }
+  .stack-bar{ height:8px; border-radius:5px; overflow:hidden; display:flex; margin-bottom:8px; background:var(--panel-2); }
+  .stack-seg{ height:100%; }
+  .breakdown-row{ display:flex; justify-content:space-between; font-family:'IBM Plex Mono',monospace; font-size:11px; color:var(--text-dim); }
+
+  .partial-note{ display:none; align-items:flex-start; gap:8px; background:rgba(255,201,60,0.1); border:1.5px solid var(--warn); border-radius:var(--radius-sm); padding:10px 12px; margin-bottom:14px; font-size:12px; line-height:1.5; color:var(--text); }
+  .partial-note.show{ display:flex; }
+
+  #detail-sheet .sheet{ padding-bottom:22px; }
+  .detail-img-wrap{ position:relative; width:100%; aspect-ratio:4/3; border-radius:var(--radius-sm); overflow:hidden; margin-bottom:14px; border:1px solid var(--panel-border); }
+  .detail-img-wrap img, .detail-img-wrap canvas{ position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+  .detail-score{ font-family:'Rajdhani',sans-serif; font-size:40px; font-weight:700; text-shadow:0 0 16px currentColor; }
+  .detail-label{ font-family:'IBM Plex Mono',monospace; font-size:12px; color:var(--text-dim); margin-top:2px; }
+  .detail-note{ font-family:'IBM Plex Mono',monospace; font-size:11px; color:var(--text-dim); font-style:italic; margin-top:6px; }
+  .detail-severity-row{ display:flex; gap:14px; margin-top:8px; }
+  .detail-severity-pill{ font-family:'IBM Plex Mono',monospace; font-size:11px; color:var(--text-dim); background:var(--panel-2); border:1px solid var(--panel-border); border-radius:6px; padding:4px 9px; }
+
+  .hidden-input{ display:none; }
+</style>
+</head>
+<body>
+
+<div class="bg-decor bg-decor-tr" aria-hidden="true">
+  <svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M50 6 C22 20 12 54 30 84 C44 94 56 94 70 84 C88 54 78 20 50 6 Z" stroke="currentColor" stroke-width="1.6"/>
+    <path d="M50 12 L50 86" stroke="currentColor" stroke-width="1.1"/>
+  </svg>
+</div>
+<div class="bg-decor bg-decor-bl" aria-hidden="true">
+  <svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M50 6 C22 20 12 54 30 84 C44 94 56 94 70 84 C88 54 78 20 50 6 Z" stroke="currentColor" stroke-width="1.6"/>
+    <path d="M50 12 L50 86" stroke="currentColor" stroke-width="1.1"/>
+  </svg>
+</div>
+
+<div id="app">
+
+  <div class="topbar">
+    <div class="mark"></div>
+    <div>
+      <div class="brand-name">FieldScan</div>
+      <div class="brand-tag">Model FS-4 · Crop Diagnostic</div>
+    </div>
+  </div>
+
+  <div class="cam-warning" id="camWarning">
+    <span class="icon">⚠</span>
+    <span>
+      Camera capture needs a secure connection. You're viewing this over
+      <code id="protoLabel"></code>, so live camera won't work here — only
+      photo upload will. Serve this folder with
+      <code>python3 -m http.server</code> and open
+      <code>http://localhost:8000</code>, or host it on GitHub Pages, to
+      enable the camera.
+    </span>
+  </div>
+
+  <!-- ============ SETUP SCREEN ============ -->
+  <section class="screen active" id="screen-setup">
+    <div class="head-wrap">
+      <div class="eyebrow">Step 01 — Segment count</div>
+      <h1>How many segments?</h1>
+      <svg class="head-leaf" viewBox="0 0 100 100" fill="none" aria-hidden="true">
+        <path d="M50 6 C22 20 12 54 30 84 C44 94 56 94 70 84 C88 54 78 20 50 6 Z" stroke="currentColor" stroke-width="2.2"/>
+        <path d="M50 12 L50 86" stroke="currentColor" stroke-width="1.6"/>
+      </svg>
+    </div>
+    <p class="sub">Split the field into equal segments before you scan. More segments read finer detail; fewer means a faster pass.</p>
+
+    <div class="seg-options" id="seg-options">
+      <div class="seg-opt" data-count="4" data-cols="2">
+        <div class="seg-swatch" style="grid-template-columns:repeat(2,1fr)"><span></span><span></span><span></span><span></span></div>
+        <div class="seg-info"><div class="seg-name">4 segments</div><div class="seg-meta">2 × 2 · QUICK PASS</div></div>
+        <div class="seg-check"></div>
+      </div>
+      <div class="seg-opt selected" data-count="9" data-cols="3">
+        <div class="seg-swatch" style="grid-template-columns:repeat(3,1fr)">
+          <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <div class="seg-info"><div class="seg-name">9 segments</div><div class="seg-meta">3 × 3 · STANDARD GRID</div></div>
+        <div class="seg-check"></div>
+      </div>
+      <div class="seg-opt" data-count="16" data-cols="4">
+        <div class="seg-swatch" style="grid-template-columns:repeat(4,1fr)">
+          <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+          <span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <div class="seg-info"><div class="seg-name">16 segments</div><div class="seg-meta">4 × 4 · DETAILED SCAN</div></div>
+        <div class="seg-check"></div>
+      </div>
+    </div>
+
+    <div class="control-card">
+      <div class="control-row">
+        <span class="row-label">Diagnostic model</span>
+        <select id="modelPicker">
+          <option value="baseline">Baseline CNN</option>
+          <option value="mobilenetv2" selected>MobileNetV2</option>
+          <option value="efficientnetb0">EfficientNet-B0</option>
+        </select>
+      </div>
+      <div class="control-row">
+        <span class="row-label">Lesion boxes (Tomato / Potato)</span>
+        <label class="toggle">
+          <input type="checkbox" id="yoloToggle" checked>
+          <span class="track"></span>
+        </label>
+      </div>
+      <div class="control-row">
+        <span class="row-label">Infection severity (% area)</span>
+        <label class="toggle">
+          <input type="checkbox" id="segToggle" checked>
+          <span class="track"></span>
+        </label>
+      </div>
+    </div>
+
+    <button class="btn btn-accent mt-auto" id="btn-start-capture">Start capture</button>
+  </section>
+
+  <!-- ============ CAPTURE SCREEN ============ -->
+  <section class="screen" id="screen-capture">
+    <div class="head-wrap">
+      <div class="eyebrow">Step 02 — Capture</div>
+      <h1>Fill each segment</h1>
+      <svg class="head-leaf" viewBox="0 0 100 100" fill="none" aria-hidden="true">
+        <path d="M50 6 C22 20 12 54 30 84 C44 94 56 94 70 84 C88 54 78 20 50 6 Z" stroke="currentColor" stroke-width="2.2"/>
+        <path d="M50 12 L50 86" stroke="currentColor" stroke-width="1.6"/>
+      </svg>
+    </div>
+    <p class="sub">Tap a slot to shoot a photo with your camera or upload one from your library.</p>
+
+    <div class="progress-row">
+      <span class="progress-label" id="capture-count">0 / 9 segments</span>
+      <span class="progress-label" id="capture-pct">0%</span>
+    </div>
+    <div class="progress-bar"><div class="progress-fill" id="progress-fill" style="width:0%"></div></div>
+
+    <div class="zone-grid" id="zone-grid"></div>
+
+    <button class="btn btn-primary mt-auto" id="btn-analyze" disabled>Fill all segments to run diagnostic</button>
+    <button class="btn-text" id="btn-analyze-partial" style="display:none; margin-top:2px;">Run diagnostic on scanned segments only</button>
+  </section>
+
+  <!-- ============ PROCESSING SCREEN ============ -->
+  <section class="screen" id="screen-processing">
+    <div class="processing-wrap">
+      <div class="proc-title">Reading segments</div>
+      <div class="filmstrip">
+        <div class="filmstrip-grid" id="filmstrip-grid"></div>
+        <div class="scan-line"></div>
+      </div>
+      <div class="proc-status" id="proc-status">Calibrating…</div>
+    </div>
+  </section>
+
+  <!-- ============ RESULTS SCREEN ============ -->
+  <section class="screen" id="screen-results">
+    <div class="head-wrap">
+      <div class="eyebrow">Diagnostic complete</div>
+      <h1>Field readout</h1>
+      <svg class="head-leaf" viewBox="0 0 100 100" fill="none" aria-hidden="true">
+        <path d="M50 6 C22 20 12 54 30 84 C44 94 56 94 70 84 C88 54 78 20 50 6 Z" stroke="currentColor" stroke-width="2.2"/>
+        <path d="M50 12 L50 86" stroke="currentColor" stroke-width="1.6"/>
+      </svg>
+    </div>
+
+    <div class="leaf-divider" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none"><path d="M12 2 C6 5 4 13 8 20 C10 22.5 14 22.5 16 20 C20 13 18 5 12 2 Z" stroke="currentColor" stroke-width="1.5"/></svg>
+    </div>
+
+    <div class="partial-note" id="partial-note">
+      <span>⚠</span>
+      <span id="partial-note-text"></span>
+    </div>
+
+    <div class="legend">
+      <div class="legend-item"><span class="legend-dot" style="background:var(--good)"></span>Healthy</div>
+      <div class="legend-item"><span class="legend-dot" style="background:var(--mid)"></span>Watch</div>
+      <div class="legend-item"><span class="legend-dot" style="background:var(--bad)"></span>Infected</div>
+    </div>
+
+    <div class="field-map" id="field-map"></div>
+
+    <div class="summary-card">
+      <div>
+        <div class="summary-index" id="summary-index">—</div>
+        <div class="summary-label" id="summary-label">Field infection index</div>
+        <div class="summary-scanned" id="summary-scanned"></div>
+      </div>
+      <div style="flex:1">
+        <div class="stack-bar" id="stack-bar"></div>
+        <div class="breakdown-row">
+          <span id="pct-good">—</span><span id="pct-mid">—</span><span id="pct-bad">—</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="btn-row">
+      <button class="btn btn-ghost" id="btn-restart">New scan</button>
+      <button class="btn btn-primary" style="flex:1.4" id="btn-export">Export report</button>
+    </div>
+  </section>
+
+  <!-- ===== capture-picker bottom sheet ===== -->
+  <div class="sheet-overlay" id="capture-sheet">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="sheet-title" id="sheet-title">Add photo</div>
+      <div class="sheet-sub" id="sheet-sub">Choose how to fill this segment.</div>
+      <div class="sheet-options">
+        <button class="sheet-opt" id="opt-camera">
+          <div class="sheet-opt-icon">📷</div>
+          <div><div class="sheet-opt-name">Use camera</div><div class="sheet-opt-meta">Shoot directly in the app</div></div>
+        </button>
+        <button class="sheet-opt" id="opt-upload">
+          <div class="sheet-opt-icon">🖼️</div>
+          <div><div class="sheet-opt-name">Upload photo</div><div class="sheet-opt-meta">Choose from your library</div></div>
+        </button>
+      </div>
+      <button class="btn-text" id="sheet-cancel">Cancel</button>
+    </div>
+  </div>
+
+  <!-- ===== detail bottom sheet ===== -->
+  <div class="sheet-overlay" id="detail-sheet">
+    <div class="sheet">
+      <div class="sheet-handle"></div>
+      <div class="detail-img-wrap">
+        <img id="detail-img" src="" alt="">
+        <canvas id="detail-canvas"></canvas>
+      </div>
+      <div class="eyebrow" id="detail-zone">Segment 01</div>
+      <div class="detail-score" id="detail-score">—</div>
+      <div class="detail-label" id="detail-label">—</div>
+      <div class="detail-severity-row" id="detail-severity-row"></div>
+      <div class="detail-note" id="detail-note"></div>
+      <button class="btn-text" id="detail-close" style="margin-top:12px">Close</button>
+    </div>
+  </div>
+
+  <!-- ===== camera overlay ===== -->
+  <div class="camera-overlay" id="camera-overlay">
+    <div class="cam-header">
+      <span class="cam-tag" id="cam-tag">SEGMENT 01 · CAMERA</span>
+      <button class="cam-close" id="cam-close">✕</button>
+    </div>
+    <div class="cam-viewport" id="cam-viewport">
+      <video id="cam-video" autoplay playsinline muted></video>
+      <div class="cam-frame">
+        <div class="cam-corner tl"></div><div class="cam-corner tr"></div>
+        <div class="cam-corner bl"></div><div class="cam-corner br"></div>
+        <div class="cam-crosshair"></div>
+      </div>
+      <div class="cam-state" id="cam-state"></div>
+    </div>
+    <div class="cam-controls">
+      <button class="cam-flip" id="cam-flip" title="Switch camera">⟲</button>
+      <button class="cam-shutter" id="cam-shutter"><div class="cam-flash" id="cam-flash"></div></button>
+      <button class="cam-upload-fallback" id="cam-upload-fallback" title="Upload instead">🖼️</button>
+    </div>
+    <div class="cam-upload-link"></div>
+  </div>
+
+  <input type="file" accept="image/*" class="hidden-input" id="file-input">
+  <canvas id="capture-canvas" class="hidden-input"></canvas>
+
+</div>
+
+<script>
+(() => {
+  // ---------------------------------------------------------------------
+  // Model config
+  // ---------------------------------------------------------------------
+  const CLASSIFIER_PATHS = {
+    baseline: "models/baseline.onnx",
+    mobilenetv2: "models/mobilenetv2.onnx",
+    efficientnetb0: "models/efficientnetb0.onnx",
+  };
+  const YOLO_PATH = "models/yolov8n.onnx";
+  const SEGMENTATION_PATH = "models/unet_segmentation.onnx";
+
+  const CLASSIFIER_INPUT_SIZE = 224;
+  const YOLO_INPUT_SIZE = 416;
+  const SEG_INPUT_SIZE = 256;
+  const IMAGENET_MEAN = [0.485, 0.456, 0.406];
+  const IMAGENET_STD = [0.229, 0.224, 0.225];
+  const YOLO_CONF_THRESHOLD = 0.25;
+  const YOLO_IOU_THRESHOLD = 0.45;
+  const SEG_THRESHOLD = 0.5;
+
+  let classNames = [];
+  let yoloClassNames = [];
+  let classifierSession = null;
+  let yoloSession = null;
+  let segSession = null;
+  let currentClassifierName = null;
+
+  const state = {
+    count: 9, cols: 3, zones: [], activeZoneIndex: null,
+    stream: null, facingMode: 'environment',
+    modelName: 'mobilenetv2', useYolo: true, useSeg: true
+  };
+
+  const screens = document.querySelectorAll('.screen');
+  function showScreen(id){
+    screens.forEach(s => s.classList.toggle('active', s.id === 'screen-' + id));
+  }
+
+  // ---------------------------------------------------------------------
+  // Secure-context check — getUserMedia requires https:// or localhost.
+  // file:// (opening the HTML directly from disk) will NOT work, and
+  // fails silently in most browsers rather than throwing a clear error,
+  // so this is checked and surfaced explicitly up front.
+  // ---------------------------------------------------------------------
+  function checkCameraAvailability(){
+    const isSecure = window.isSecureContext === true;
+    const isFileProtocol = location.protocol === 'file:';
+    const warningEl = document.getElementById('camWarning');
+    const protoLabel = document.getElementById('protoLabel');
+
+    if (!isSecure || isFileProtocol) {
+      protoLabel.textContent = isFileProtocol ? 'file://' : location.protocol + '//';
+      warningEl.classList.add('show');
+      return false;
+    }
+    return true;
+  }
+  const cameraAvailable = checkCameraAvailability();
+
+  // ---------------------------------------------------------------------
+  // Model loading (external-data-aware)
+  // ---------------------------------------------------------------------
+  async function loadClassNames() {
+    const [clsRes, yoloRes] = await Promise.all([
+      fetch("models/class_names.json"),
+      fetch("models/yolo_class_names.json"),
+    ]);
+    classNames = await clsRes.json();
+    yoloClassNames = await yoloRes.json();
+  }
+
+  function externalDataOptionFor(modelPath) {
+    const dataFileName = modelPath.split("/").pop() + ".data";
+    const dataPath = modelPath + ".data";
+    return { externalData: [{ path: dataFileName, data: dataPath }] };
+  }
+
+  async function ensureClassifierLoaded(name, onStatus) {
+    if (currentClassifierName === name && classifierSession) return;
+    if (onStatus) onStatus(`Loading ${name}…`);
+    const modelPath = CLASSIFIER_PATHS[name];
+    classifierSession = await ort.InferenceSession.create(modelPath, externalDataOptionFor(modelPath));
+    currentClassifierName = name;
+  }
+
+  async function ensureYoloLoaded(onStatus) {
+    if (yoloSession) return;
+    if (onStatus) onStatus('Loading detection model…');
+    yoloSession = await ort.InferenceSession.create(YOLO_PATH);
+  }
+
+  async function ensureSegLoaded(onStatus) {
+    if (segSession) return;
+    if (onStatus) onStatus('Loading severity model…');
+    // Same external-data pattern as the classifiers, since this model was
+    // exported the same way (plain torch.onnx.export), not via Ultralytics'
+    // bundled exporter like the YOLO model above.
+    try {
+      segSession = await ort.InferenceSession.create(SEGMENTATION_PATH, externalDataOptionFor(SEGMENTATION_PATH));
+    } catch (err) {
+      // Falls back to loading without externalData in case this particular
+      // export did NOT produce a sidecar .data file after all.
+      segSession = await ort.InferenceSession.create(SEGMENTATION_PATH);
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Preprocessing
+  // ---------------------------------------------------------------------
+  function imageToTensorData(imgEl, targetSize, normalize) {
+    const off = document.createElement('canvas');
+    off.width = targetSize; off.height = targetSize;
+    const ctx = off.getContext('2d');
+    ctx.drawImage(imgEl, 0, 0, targetSize, targetSize);
+    const { data } = ctx.getImageData(0, 0, targetSize, targetSize);
+
+    const floatData = new Float32Array(3 * targetSize * targetSize);
+    const plane = targetSize * targetSize;
+    for (let i = 0; i < plane; i++) {
+      const r = data[i*4] / 255, g = data[i*4+1] / 255, b = data[i*4+2] / 255;
+      if (normalize) {
+        floatData[i] = (r - IMAGENET_MEAN[0]) / IMAGENET_STD[0];
+        floatData[plane+i] = (g - IMAGENET_MEAN[1]) / IMAGENET_STD[1];
+        floatData[2*plane+i] = (b - IMAGENET_MEAN[2]) / IMAGENET_STD[2];
+      } else {
+        floatData[i] = r; floatData[plane+i] = g; floatData[2*plane+i] = b;
+      }
+    }
+    return floatData;
+  }
+
+  function softmax(arr) {
+    const max = Math.max(...arr);
+    const exps = arr.map(v => Math.exp(v - max));
+    const sum = exps.reduce((a,b) => a+b, 0);
+    return exps.map(v => v / sum);
+  }
+  function sigmoid(x) { return 1 / (1 + Math.exp(-x)); }
+
+  // ---------------------------------------------------------------------
+  // Classifier inference
+  // ---------------------------------------------------------------------
+  async function runClassifier(imgEl, modelName) {
+    const normalize = modelName !== 'baseline';
+    const floatData = imageToTensorData(imgEl, CLASSIFIER_INPUT_SIZE, normalize);
+    const tensor = new ort.Tensor('float32', floatData, [1, 3, CLASSIFIER_INPUT_SIZE, CLASSIFIER_INPUT_SIZE]);
+    const resultsOut = await classifierSession.run({ input: tensor });
+    const outputName = classifierSession.outputNames[0];
+    const logits = Array.from(resultsOut[outputName].data);
+    const probs = softmax(logits);
+
+    let bestIdx = 0;
+    for (let i = 1; i < probs.length; i++) if (probs[i] > probs[bestIdx]) bestIdx = i;
+
+    const label = classNames[bestIdx] || `class_${bestIdx}`;
+    const cropName = label.split('___')[0];
+    const diseaseName = (label.split('___')[1] || 'healthy').replace(/_/g, ' ');
+    const isHealthy = diseaseName.toLowerCase() === 'healthy';
+    return { cropName, diseaseName, isHealthy, confidence: probs[bestIdx] };
+  }
+
+  // ---------------------------------------------------------------------
+  // YOLO inference + decode
+  // ---------------------------------------------------------------------
+  function iou(a, b) {
+    const x1=Math.max(a.x1,b.x1), y1=Math.max(a.y1,b.y1);
+    const x2=Math.min(a.x2,b.x2), y2=Math.min(a.y2,b.y2);
+    const interArea = Math.max(0,x2-x1) * Math.max(0,y2-y1);
+    const areaA=(a.x2-a.x1)*(a.y2-a.y1), areaB=(b.x2-b.x1)*(b.y2-b.y1);
+    return interArea / (areaA+areaB-interArea+1e-6);
+  }
+  function nonMaxSuppression(boxes, iouThreshold) {
+    boxes.sort((a,b) => b.score - a.score);
+    const kept = [];
+    for (const box of boxes) if (kept.every(k => iou(k,box) < iouThreshold)) kept.push(box);
+    return kept;
+  }
+  function yoloClassNamesIncludeCrop(cropName) {
+    return yoloClassNames.some(name => name.startsWith(cropName));
+  }
+  async function runYolo(imgEl) {
+    const floatData = imageToTensorData(imgEl, YOLO_INPUT_SIZE, false);
+    const tensor = new ort.Tensor('float32', floatData, [1, 3, YOLO_INPUT_SIZE, YOLO_INPUT_SIZE]);
+    const resultsOut = await yoloSession.run({ images: tensor });
+    const outputName = yoloSession.outputNames[0];
+    const output = resultsOut[outputName];
+    const numAnchors = output.dims[2];
+    const numClasses = yoloClassNames.length;
+    const data = output.data;
+
+    const boxes = [];
+    for (let a = 0; a < numAnchors; a++) {
+      const cx=data[0*numAnchors+a], cy=data[1*numAnchors+a];
+      const w=data[2*numAnchors+a], h=data[3*numAnchors+a];
+      let bestScore = -Infinity, bestClass = -1;
+      for (let c = 0; c < numClasses; c++) {
+        const score = data[(4+c)*numAnchors+a];
+        if (score > bestScore) { bestScore = score; bestClass = c; }
+      }
+      if (bestScore < YOLO_CONF_THRESHOLD) continue;
+      boxes.push({ x1:cx-w/2, y1:cy-h/2, x2:cx+w/2, y2:cy+h/2, score:bestScore, classId:bestClass });
+    }
+    return nonMaxSuppression(boxes, YOLO_IOU_THRESHOLD);
+  }
+
+  // ---------------------------------------------------------------------
+  // Segmentation inference — returns { pctInfected, maskCanvas }
+  // ---------------------------------------------------------------------
+  async function runSegmentation(imgEl) {
+    const floatData = imageToTensorData(imgEl, SEG_INPUT_SIZE, true); // trained with ImageNet norm
+    const tensor = new ort.Tensor('float32', floatData, [1, 3, SEG_INPUT_SIZE, SEG_INPUT_SIZE]);
+    const resultsOut = await segSession.run({ input: tensor });
+    const outputName = segSession.outputNames[0];
+    const logits = resultsOut[outputName].data; // 1 x 1 x H x W raw logits
+
+    const size = SEG_INPUT_SIZE;
+    const binaryMask = new Uint8ClampedArray(size * size);
+    let infectedPixels = 0;
+    for (let i = 0; i < size * size; i++) {
+      const prob = sigmoid(logits[i]);
+      const on = prob > SEG_THRESHOLD;
+      binaryMask[i] = on ? 255 : 0;
+      if (on) infectedPixels++;
+    }
+    const pctInfected = (infectedPixels / (size * size)) * 100;
+
+    // Build a small offscreen canvas holding the mask, to be drawn scaled
+    // up over the display canvas later.
+    const maskCanvas = document.createElement('canvas');
+    maskCanvas.width = size; maskCanvas.height = size;
+    const mctx = maskCanvas.getContext('2d');
+    const imageData = mctx.createImageData(size, size);
+    for (let i = 0; i < size * size; i++) {
+      imageData.data[i*4] = 255;     // R
+      imageData.data[i*4+1] = 201;   // G  (amber-ish overlay, distinct from YOLO's green boxes)
+      imageData.data[i*4+2] = 60;    // B
+      imageData.data[i*4+3] = binaryMask[i] > 0 ? 140 : 0; // alpha
+    }
+    mctx.putImageData(imageData, 0, 0);
+
+    return { pctInfected, maskCanvas };
+  }
+
+  // ---------------------------------------------------------------------
+  // Severity mapping
+  // ---------------------------------------------------------------------
+  function severityFromResult(isHealthy, confidence) {
+    if (isHealthy) return 'good';
+    if (confidence < 0.5) return 'mid';
+    return 'bad';
+  }
+  const sevColor = { good:'#39FF6A', mid:'#FFC93C', bad:'#FF4D5E' };
+  const sevLabel = { good:'Healthy', mid:'Watch — low confidence', bad:'Infected' };
+
+  // ---------------------------------------------------------------------
+  // SETUP SCREEN
+  // ---------------------------------------------------------------------
+  const segOptions = document.querySelectorAll('.seg-opt');
+  segOptions.forEach(opt => {
+    opt.addEventListener('click', () => {
+      segOptions.forEach(o => o.classList.remove('selected'));
+      opt.classList.add('selected');
+      state.count = parseInt(opt.dataset.count, 10);
+      state.cols = parseInt(opt.dataset.cols, 10);
+    });
+  });
+
+  document.getElementById('modelPicker').addEventListener('change', (e) => {
+    state.modelName = e.target.value;
+  });
+  document.getElementById('yoloToggle').addEventListener('change', (e) => {
+    state.useYolo = e.target.checked;
+  });
+  document.getElementById('segToggle').addEventListener('change', (e) => {
+    state.useSeg = e.target.checked;
+  });
+
+  document.getElementById('btn-start-capture').addEventListener('click', () => {
+    state.zones = Array.from({ length: state.count }, () => ({
+      dataUrl: null, imgEl: null,
+      cropName: null, diseaseName: null, isHealthy: null, confidence: null,
+      score: null, severity: null, boxes: null, yoloSupported: false,
+      pctInfected: null, maskCanvas: null
+    }));
+    buildZoneGrid();
+    updateCaptureProgress();
+    showScreen('capture');
+  });
+
+  // ---------------------------------------------------------------------
+  // CAPTURE SCREEN
+  // ---------------------------------------------------------------------
+  const zoneGridEl = document.getElementById('zone-grid');
+  const fileInput = document.getElementById('file-input');
+  const captureSheet = document.getElementById('capture-sheet');
+
+  function buildZoneGrid() {
+    zoneGridEl.style.gridTemplateColumns = `repeat(${state.cols}, 1fr)`;
+    zoneGridEl.innerHTML = '';
+    state.zones.forEach((z, i) => {
+      const tile = document.createElement('div');
+      tile.className = 'zone-tile';
+      tile.dataset.index = i;
+      tile.innerHTML = `<span class="zone-num">${String(i+1).padStart(2,'0')}</span><span class="zone-plus">+</span>`;
+      tile.addEventListener('click', () => openCaptureSheet(i));
+      zoneGridEl.appendChild(tile);
+    });
+  }
+
+  function openCaptureSheet(i) {
+    state.activeZoneIndex = i;
+    document.getElementById('sheet-title').textContent = `Add photo — Segment ${String(i+1).padStart(2,'0')}`;
+    const cameraOpt = document.getElementById('opt-camera');
+    cameraOpt.style.opacity = cameraAvailable ? '1' : '0.4';
+    cameraOpt.querySelector('.sheet-opt-meta').textContent = cameraAvailable
+      ? 'Shoot directly in the app'
+      : 'Unavailable — needs http(s), see warning above';
+    captureSheet.classList.add('open');
+  }
+  function closeCaptureSheet() { captureSheet.classList.remove('open'); }
+  document.getElementById('sheet-cancel').addEventListener('click', closeCaptureSheet);
+  captureSheet.addEventListener('click', (e) => { if (e.target === captureSheet) closeCaptureSheet(); });
+
+  document.getElementById('opt-upload').addEventListener('click', () => {
+    closeCaptureSheet();
+    fileInput.click();
+  });
+  document.getElementById('opt-camera').addEventListener('click', () => {
+    closeCaptureSheet();
+    if (!cameraAvailable) {
+      // Explicit, honest fallback rather than opening a broken camera view.
+      fileInput.click();
+      return;
+    }
+    openCamera();
+  });
+
+  fileInput.addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    if (!file || state.activeZoneIndex === null) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => assignZoneImage(ev.target.result);
+    reader.readAsDataURL(file);
+    fileInput.value = '';
+  });
+
+  function assignZoneImage(dataUrl) {
+    const idx = state.activeZoneIndex;
+    const img = new Image();
+    img.onload = () => {
+      state.zones[idx].dataUrl = dataUrl;
+      state.zones[idx].imgEl = img;
+      renderZoneTile(idx);
+      updateCaptureProgress();
+    };
+    img.src = dataUrl;
+  }
+
+  function renderZoneTile(idx) {
+    const tile = zoneGridEl.querySelector(`[data-index="${idx}"]`);
+    tile.classList.add('filled');
+    tile.innerHTML = `
+      <img src="${state.zones[idx].dataUrl}">
+      <span class="zone-num">${String(idx+1).padStart(2,'0')}</span>
+      <span class="zone-check">✓</span>
+    `;
+  }
+
+  function updateCaptureProgress() {
+    const filled = state.zones.filter(z => z.dataUrl).length;
+    const pct = Math.round((filled/state.count)*100);
+    document.getElementById('capture-count').textContent = `${filled} / ${state.count} segments`;
+    document.getElementById('capture-pct').textContent = `${pct}%`;
+    document.getElementById('progress-fill').style.width = `${pct}%`;
+
+    const fullBtn = document.getElementById('btn-analyze');
+    const partialBtn = document.getElementById('btn-analyze-partial');
+    const complete = filled === state.count;
+
+    fullBtn.disabled = !complete;
+    fullBtn.textContent = complete ? 'Run diagnostic' : `Fill all segments to run diagnostic (${filled}/${state.count})`;
+    // Partial analysis stays an explicit, secondary action so the results
+    // screen can honestly label a sample-based index instead of implying
+    // the whole field was read.
+    partialBtn.style.display = (filled > 0 && !complete) ? 'block' : 'none';
+  }
+
+  document.getElementById('btn-analyze').addEventListener('click', runAnalysis);
+  document.getElementById('btn-analyze-partial').addEventListener('click', runAnalysis);
+
+  // ---------------------------------------------------------------------
+  // LIVE CAMERA
+  // ---------------------------------------------------------------------
+  const camOverlay = document.getElementById('camera-overlay');
+  const camVideo = document.getElementById('cam-video');
+  const camViewport = document.getElementById('cam-viewport');
+  const camState = document.getElementById('cam-state');
+  const camShutter = document.getElementById('cam-shutter');
+  const camFlash = document.getElementById('cam-flash');
+  const camTag = document.getElementById('cam-tag');
+  const captureCanvas = document.getElementById('capture-canvas');
+
+  async function openCamera() {
+    camTag.textContent = `SEGMENT ${String(state.activeZoneIndex+1).padStart(2,'0')} · CAMERA`;
+    camOverlay.classList.add('open');
+    await startStream(state.facingMode);
+  }
+
+  async function startStream(facingMode) {
+    stopStream();
+    camState.classList.remove('show');
+    camShutter.disabled = true;
+
+    if (!cameraAvailable) {
+      showCamError("Camera needs a secure connection (https:// or localhost). Use the upload option instead, or serve this app over http(s).");
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showCamError("Camera access isn't available in this browser.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: facingMode },
+          // Ask for a sharper feed where the hardware supports it — the
+          // classifier/segmentation models benefit from more detail than
+          // a low-res default stream gives them. Browsers will fall back
+          // to their nearest supported resolution if this can't be met.
+          width: { ideal: 1920 },
+          height: { ideal: 1080 }
+        },
+        audio: false
+      });
+      state.stream = stream;
+      camVideo.srcObject = stream;
+      camViewport.classList.toggle('mirrored', facingMode === 'user');
+
+      // The shutter used to re-enable as soon as getUserMedia resolved,
+      // before the video element actually had a decoded frame — tapping
+      // shutter in that window silently did nothing (videoWidth was still
+      // 0). Wait for real frame data instead.
+      if (camVideo.readyState >= 2 && camVideo.videoWidth) {
+        camShutter.disabled = false;
+      } else {
+        camVideo.addEventListener('loadeddata', () => { camShutter.disabled = false; }, { once: true });
+      }
+
+      // If the camera track ends unexpectedly (device unplugged, OS
+      // revokes permission mid-session, etc.), surface it instead of
+      // leaving a frozen/black preview with a shutter that silently fails.
+      const [track] = stream.getVideoTracks();
+      if (track) {
+        track.addEventListener('ended', () => {
+          if (state.stream === stream) {
+            camShutter.disabled = true;
+            showCamError("Camera feed was interrupted. Use upload instead, or reopen the camera.");
+          }
+        }, { once: true });
+      }
+    } catch (err) {
+      if (err.name === 'NotAllowedError') {
+        showCamError("Camera access was denied. Check your browser's site permissions, or use upload instead.");
+      } else if (err.name === 'NotFoundError') {
+        showCamError("No camera was found on this device. Use upload instead.");
+      } else if (err.name === 'OverconstrainedError') {
+        showCamError("This camera doesn't support the requested settings. Use upload instead.");
+      } else {
+        showCamError("Camera couldn't start (" + err.name + "). Use upload instead.");
+      }
+    }
+  }
+
+  function showCamError(msg) {
+    camState.textContent = msg;
+    camState.classList.add('show');
+  }
+  function stopStream() {
+    if (state.stream) { state.stream.getTracks().forEach(t => t.stop()); state.stream = null; }
+  }
+  function closeCamera() { stopStream(); camOverlay.classList.remove('open'); }
+
+  document.getElementById('cam-close').addEventListener('click', closeCamera);
+  document.getElementById('cam-flip').addEventListener('click', () => {
+    state.facingMode = state.facingMode === 'environment' ? 'user' : 'environment';
+    startStream(state.facingMode);
+  });
+  document.getElementById('cam-upload-fallback').addEventListener('click', () => {
+    closeCamera();
+    fileInput.click();
+  });
+
+  camShutter.addEventListener('click', () => {
+    if (camShutter.disabled || !camVideo.videoWidth) return;
+    captureCanvas.width = camVideo.videoWidth;
+    captureCanvas.height = camVideo.videoHeight;
+    const ctx = captureCanvas.getContext('2d');
+    ctx.drawImage(camVideo, 0, 0, captureCanvas.width, captureCanvas.height);
+    const dataUrl = captureCanvas.toDataURL('image/jpeg', 0.92);
+
+    // Quick shutter-flash for capture feedback before the overlay closes.
+    camFlash.classList.remove('fire');
+    void camFlash.offsetWidth; // restart the animation if fired in quick succession
+    camFlash.classList.add('fire');
+
+    setTimeout(() => {
+      closeCamera();
+      assignZoneImage(dataUrl);
+    }, 90);
+  });
+
+  // ---------------------------------------------------------------------
+  // PROCESSING — real model inference per segment
+  // ---------------------------------------------------------------------
+  async function runAnalysis() {
+    showScreen('processing');
+    const grid = document.getElementById('filmstrip-grid');
+    grid.style.gridTemplateColumns = `repeat(${state.cols}, 1fr)`;
+    grid.innerHTML = '';
+    state.zones.forEach(z => {
+      if (z.dataUrl) {
+        const img = document.createElement('img');
+        img.src = z.dataUrl;
+        grid.appendChild(img);
+      } else {
+        const cell = document.createElement('div');
+        cell.className = 'empty-cell';
+        grid.appendChild(cell);
+      }
+    });
+
+    const statusEl = document.getElementById('proc-status');
+    statusEl.textContent = 'Calibrating…';
+
+    await ensureClassifierLoaded(state.modelName, (msg) => statusEl.textContent = msg);
+    if (state.useYolo) await ensureYoloLoaded((msg) => statusEl.textContent = msg);
+    if (state.useSeg) await ensureSegLoaded((msg) => statusEl.textContent = msg);
+
+    const captured = state.zones.map((z,i) => ({z,i})).filter(o => o.z.dataUrl);
+
+    for (let step = 0; step < captured.length; step++) {
+      const { z, i } = captured[step];
+      statusEl.textContent = `Segment ${i+1} of ${state.count} — running diagnostic…`;
+
+      const result = await runClassifier(z.imgEl, state.modelName);
+      z.cropName = result.cropName;
+      z.diseaseName = result.diseaseName;
+      z.isHealthy = result.isHealthy;
+      z.confidence = result.confidence;
+      z.score = Math.round(result.confidence * 100);
+      z.severity = severityFromResult(result.isHealthy, result.confidence);
+
+      z.yoloSupported = yoloClassNamesIncludeCrop(result.cropName);
+
+      if (state.useYolo && z.yoloSupported && !result.isHealthy) {
+        z.boxes = await runYolo(z.imgEl);
+      } else {
+        z.boxes = null;
+      }
+
+      if (state.useSeg && z.yoloSupported && !result.isHealthy) {
+        const segResult = await runSegmentation(z.imgEl);
+        z.pctInfected = segResult.pctInfected;
+        z.maskCanvas = segResult.maskCanvas;
+      } else {
+        z.pctInfected = null;
+        z.maskCanvas = null;
+      }
+    }
+
+    setTimeout(renderResults, 300);
+  }
+
+  // ---------------------------------------------------------------------
+  // RESULTS
+  // ---------------------------------------------------------------------
+  function renderResults() {
+    const fieldMap = document.getElementById('field-map');
+    fieldMap.style.gridTemplateColumns = `repeat(${state.cols}, 1fr)`;
+    fieldMap.innerHTML = '';
+
+    state.zones.forEach((z, i) => {
+      const tile = document.createElement('div');
+      tile.className = 'field-tile';
+      if (z.dataUrl) {
+        const sevBadge = z.pctInfected !== null ? `<div class="field-tile-sev">${z.pctInfected.toFixed(0)}% area</div>` : '';
+        tile.innerHTML = `
+          <img src="${z.dataUrl}">
+          <div class="field-tile-overlay" style="background:${sevColor[z.severity]}"></div>
+          <div class="field-tile-score">${z.score}%</div>
+          ${sevBadge}
+        `;
+        tile.addEventListener('click', () => openDetail(i));
+      } else {
+        // Marked visually distinct from a scanned-and-healthy tile —
+        // previously this rendered as an unmarked blank square that was
+        // easy to mistake for "not part of the field" rather than
+        // "not scanned yet".
+        tile.classList.add('revealed');
+        tile.innerHTML = `<div class="field-tile-empty"></div>`;
+      }
+      fieldMap.appendChild(tile);
+      if (z.dataUrl) {
+        requestAnimationFrame(() => setTimeout(() => tile.classList.add('revealed'), i*40));
+      }
+    });
+
+    const captured = state.zones.filter(z => z.dataUrl);
+    const totalConfigured = state.count;
+    const totalScanned = captured.length;
+    const counts = { good:0, mid:0, bad:0 };
+    captured.forEach(z => { counts[z.severity]++; });
+    const denom = totalScanned || 1;
+
+    const infectionIndex = Math.round(((counts.mid + counts.bad) / denom) * 100);
+    const isPartial = totalScanned < totalConfigured;
+
+    const idxEl = document.getElementById('summary-index');
+    idxEl.textContent = infectionIndex + '%';
+    idxEl.style.color = sevColor[infectionIndex < 12 ? 'good' : infectionIndex < 32 ? 'mid' : 'bad'];
+
+    // Label and scanned-count are tied to whether every configured segment
+    // was actually captured, so a single infected leaf out of one photo
+    // reads as "1/9 scanned, sampled index" rather than "100% of the field
+    // is infected".
+    document.getElementById('summary-label').textContent = isPartial ? 'Sampled infection index' : 'Field infection index';
+    document.getElementById('summary-scanned').textContent = isPartial ? `${totalScanned} / ${totalConfigured} segments scanned` : '';
+
+    const partialNote = document.getElementById('partial-note');
+    if (isPartial) {
+      document.getElementById('partial-note-text').textContent =
+        `Only ${totalScanned} of ${totalConfigured} segments were scanned. This index is based on the scanned sample only, not the whole field.`;
+      partialNote.classList.add('show');
+    } else {
+      partialNote.classList.remove('show');
+    }
+
+    const pctGood = Math.round((counts.good/denom)*100);
+    const pctMid = Math.round((counts.mid/denom)*100);
+    const pctBad = 100 - pctGood - pctMid;
+
+    document.getElementById('pct-good').textContent = pctGood + '% healthy';
+    document.getElementById('pct-mid').textContent = pctMid + '% watch';
+    document.getElementById('pct-bad').textContent = pctBad + '% infected';
+
+    document.getElementById('stack-bar').innerHTML = `
+      <div class="stack-seg" style="width:${pctGood}%; background:var(--good);"></div>
+      <div class="stack-seg" style="width:${pctMid}%; background:var(--mid);"></div>
+      <div class="stack-seg" style="width:${pctBad}%; background:var(--bad);"></div>
+    `;
+
+    showScreen('results');
+  }
+
+  // ---------------------------------------------------------------------
+  // DETAIL SHEET
+  // ---------------------------------------------------------------------
+  const detailSheet = document.getElementById('detail-sheet');
+  const detailImg = document.getElementById('detail-img');
+  const detailCanvas = document.getElementById('detail-canvas');
+
+  function openDetail(i) {
+    const z = state.zones[i];
+    detailImg.src = z.dataUrl;
+    document.getElementById('detail-zone').textContent = `Segment ${String(i+1).padStart(2,'0')}`;
+
+    const scoreEl = document.getElementById('detail-score');
+    scoreEl.textContent = z.score + '%';
+    scoreEl.style.color = sevColor[z.severity];
+
+    const cropLabel = z.isHealthy ? `${z.cropName} — healthy` : `${z.cropName} — ${z.diseaseName}`;
+    document.getElementById('detail-label').textContent = cropLabel;
+
+    const severityRow = document.getElementById('detail-severity-row');
+    severityRow.innerHTML = '';
+    if (z.pctInfected !== null) {
+      const pill = document.createElement('div');
+      pill.className = 'detail-severity-pill';
+      pill.textContent = `${z.pctInfected.toFixed(1)}% of leaf area affected`;
+      severityRow.appendChild(pill);
+    }
+    if (z.boxes) {
+      const pill2 = document.createElement('div');
+      pill2.className = 'detail-severity-pill';
+      pill2.textContent = `${z.boxes.length} lesion box(es)`;
+      severityRow.appendChild(pill2);
+    }
+
+    const noteEl = document.getElementById('detail-note');
+    if (z.isHealthy) {
+      noteEl.textContent = '';
+    } else if (!z.yoloSupported) {
+      noteEl.textContent = 'Detection and severity models not trained for this crop.';
+    } else {
+      const parts = [];
+      if (state.useYolo && (!z.boxes || !z.boxes.length)) parts.push('no distinct lesion regions found');
+      if (!state.useYolo) parts.push('lesion boxes turned off for this scan');
+      if (!state.useSeg) parts.push('severity overlay turned off for this scan');
+      noteEl.textContent = parts.join('; ');
+    }
+
+    detailImg.onload = () => drawDetailOverlays(z);
+    if (detailImg.complete) drawDetailOverlays(z);
+
+    detailSheet.classList.add('open');
+  }
+
+  function drawDetailOverlays(z) {
+    const wrap = detailImg.parentElement;
+    const w = wrap.clientWidth, h = wrap.clientHeight;
+    detailCanvas.width = w;
+    detailCanvas.height = h;
+    const ctx = detailCanvas.getContext('2d');
+    ctx.clearRect(0, 0, w, h);
+
+    // Severity mask drawn first (fills area), boxes drawn on top (outlines)
+    if (z.maskCanvas) {
+      ctx.drawImage(z.maskCanvas, 0, 0, w, h);
+    }
+    if (z.boxes && z.boxes.length) {
+      // The YOLO network sees a square 416x416 input, but the detail view
+      // here is a 4:3 box — a single width-based scale factor squashed
+      // every box vertically. x and y need their own scale derived from
+      // the axis they actually move along.
+      const scaleX = w / YOLO_INPUT_SIZE;
+      const scaleY = h / YOLO_INPUT_SIZE;
+      ctx.strokeStyle = '#39FF6A';
+      ctx.lineWidth = 2.5;
+      ctx.shadowColor = 'rgba(57,255,106,0.6)';
+      ctx.shadowBlur = 4;
+      z.boxes.forEach(box => {
+        const x = box.x1 * scaleX, y = box.y1 * scaleY;
+        const bw = (box.x2 - box.x1) * scaleX, bh = (box.y2 - box.y1) * scaleY;
+        ctx.strokeRect(x, y, bw, bh);
+      });
+      ctx.shadowBlur = 0;
+    }
+  }
+
+  document.getElementById('detail-close').addEventListener('click', () => detailSheet.classList.remove('open'));
+  detailSheet.addEventListener('click', (e) => { if (e.target === detailSheet) detailSheet.classList.remove('open'); });
+
+  // ---------------------------------------------------------------------
+  // EXPORT REPORT
+  // ---------------------------------------------------------------------
+  function exportReport() {
+    const captured = state.zones.filter(z => z.dataUrl);
+    const isPartial = captured.length < state.count;
+
+    const lines = [];
+    lines.push('FIELDSCAN — CROP DIAGNOSTIC REPORT');
+    lines.push('Generated: ' + new Date().toLocaleString());
+    lines.push('Diagnostic model: ' + state.modelName);
+    lines.push('Lesion detection: ' + (state.useYolo ? 'ON' : 'OFF'));
+    lines.push('Severity segmentation: ' + (state.useSeg ? 'ON' : 'OFF'));
+    lines.push('Segments scanned: ' + captured.length + ' / ' + state.count + (isPartial ? '  [PARTIAL SCAN]' : ''));
+    lines.push('');
+    lines.push((isPartial ? 'SAMPLED INFECTION INDEX' : 'FIELD INFECTION INDEX') + ': ' + document.getElementById('summary-index').textContent);
+    lines.push('  ' + document.getElementById('pct-good').textContent);
+    lines.push('  ' + document.getElementById('pct-mid').textContent);
+    lines.push('  ' + document.getElementById('pct-bad').textContent);
+    if (isPartial) {
+      lines.push('  NOTE: index reflects only the segments scanned above, not the full field.');
+    }
+    lines.push('');
+    lines.push('SEGMENT DETAIL');
+    lines.push('-'.repeat(40));
+
+    state.zones.forEach((z, i) => {
+      if (!z.dataUrl) return;
+      const seg = String(i+1).padStart(2, '0');
+      const diagnosis = z.isHealthy ? 'healthy' : z.diseaseName;
+      let line = `Segment ${seg}: ${z.cropName} — ${diagnosis} (${z.score}% confidence, ${sevLabel[z.severity]})`;
+      if (z.pctInfected !== null) line += ` — ${z.pctInfected.toFixed(1)}% leaf area affected`;
+      if (z.boxes && z.boxes.length) line += ` — ${z.boxes.length} lesion region(s) detected`;
+      else if (!z.isHealthy && !z.yoloSupported) line += ` — detection/severity not trained for this crop`;
+      lines.push(line);
+    });
+
+    lines.push('');
+    lines.push('Note: this on-device diagnostic uses a heuristic pipeline and');
+    lines.push('should be treated as a screening aid, not a substitute for');
+    lines.push('expert agronomic inspection.');
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fieldscan-report-${Date.now()}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+  document.getElementById('btn-export').addEventListener('click', exportReport);
+
+  // ---------------------------------------------------------------------
+  // RESTART
+  // ---------------------------------------------------------------------
+  document.getElementById('btn-restart').addEventListener('click', () => {
+    state.zones = [];
+    state.activeZoneIndex = null;
+    showScreen('setup');
+  });
+
+  window.addEventListener('beforeunload', stopStream);
+
+  // ---------------------------------------------------------------------
+  // Init
+  // ---------------------------------------------------------------------
+  loadClassNames();
+
+})();
+</script>
+</body>
+</html>
